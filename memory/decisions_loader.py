@@ -110,6 +110,103 @@ def find_decision(decisions_data: dict, finding_key: str) -> dict | None:
     return None
 
 
+def _expired(decision: dict, now: str) -> bool:
+    return bool(decision.get("expires_at")) and decision["expires_at"] < now
+
+
+def _sast_parts(finding_key: str) -> tuple[str, str, int] | None:
+    """(rule_id, file, line) of a SAST finding_key ("rule|file|line"), or None for any other key."""
+    parts = finding_key.split("|")
+    if len(parts) != 3 or not parts[2].isdigit():
+        return None
+    return parts[0], parts[1], int(parts[2])
+
+
+def _fingerprint(item: dict) -> str | None:
+    """Snyk's line-independent fingerprint (SARIF fingerprints["1"], kept by the normaliser as
+    identifiers.fingerprint) of a finding, or of a decision's saved finding. It stays the same when
+    code above the finding moves and across scans, but repeated identical code shares one value."""
+    return ((item.get("identifiers") or {}).get("fingerprint")
+            or (item.get("finding") or {}).get("fingerprint") or None)
+
+
+def _pair(old: list[tuple[int, dict]], new: list[tuple[int, dict]], rule_id: str, file: str,
+          matched: dict[int, dict]) -> bool:
+    """Pair moved decisions with findings in line order, only when that is certain: as many of each,
+    and every finding moved by the same number of lines. Logs what it did either way."""
+    old, new = sorted(old, key=lambda x: x[0]), sorted(new, key=lambda x: x[0])
+    shifts = {n[0] - o[0] for o, n in zip(old, new)}
+    if len(old) != len(new) or len(shifts) != 1:
+        print(f"    [MEMORY] {file}: {len(old)} {rule_id} decision(s) no longer match a line "
+              f"(the code moved), and they cannot be paired with certainty; not applied")
+        return False
+    shift = shifts.pop()
+    for (old_line, d), (new_line, f) in zip(old, new):
+        print(f"    [MEMORY] {file}: decision for {rule_id} line {old_line} applied to line "
+              f"{new_line} (the code moved {shift:+d} line(s))")
+        matched[id(f)] = d
+    return True
+
+
+def match_decisions(decisions_data: dict, findings: list[dict]) -> dict[int, dict]:
+    """Reviewer decisions for a scan's findings: {id(finding): decision}, expired ones left out.
+
+    A finding first matches the decision with its exact finding_key. A SAST key holds the line, so
+    code added or removed above a finding (for example by a merge after the decision) moves it to
+    a new line and the exact key no longer matches. Such a decision is then looked for among the
+    findings that have no decision of their own, in this order:
+    1. Same Snyk fingerprint (and rule and file): one finding with it is the match wherever it
+       moved; several (repeated identical code) are paired as in 2. A decision whose fingerprint
+       no finding has is not matched: that code changed or was fixed.
+    2. A decision saved without a fingerprint: the same rule in the same file, paired in line order
+       only when that is certain (as many decisions as findings, all moved by the same amount).
+    Anything else is logged and left unmatched: a decision applied to the wrong finding would skip
+    a real vulnerability."""
+    now = datetime.now(timezone.utc).isoformat()
+    by_key: dict[str, dict] = {}
+    for d in decisions_data.get("decisions", []):
+        by_key.setdefault(d["finding_key"], d)  # the first decision for a key wins, as in find_decision
+
+    keys = {id(f): make_finding_key(f) for f in findings}
+    matched = {i: by_key[k] for i, k in keys.items() if k in by_key and not _expired(by_key[k], now)}
+
+    current = set(keys.values())
+    moved = [(parts, d) for key, d in by_key.items()
+             if (parts := _sast_parts(key)) and key not in current and not _expired(d, now)]
+    undecided = [(parts, f) for f in findings
+                 if (parts := _sast_parts(keys[id(f)])) and keys[id(f)] not in by_key]
+
+    # 1. By fingerprint.
+    by_fp: dict[tuple[str, str, str], list] = {}
+    for parts, d in moved:
+        if fp := _fingerprint(d):
+            by_fp.setdefault((parts[0], parts[1], fp), []).append((parts[2], d))
+    for (rule_id, file, fp), old in by_fp.items():
+        new = [(parts[2], f) for parts, f in undecided
+               if parts[:2] == (rule_id, file) and _fingerprint(f) == fp]
+        if not new:
+            continue  # that code changed, was fixed, or is in another batch
+        if len(old) == 1 and len(new) == 1:
+            (old_line, d), (new_line, f) = old[0], new[0]
+            print(f"    [MEMORY] {file}: decision for {rule_id} line {old_line} applied to line "
+                  f"{new_line} (same Snyk fingerprint)")
+            matched[id(f)] = d
+        else:
+            _pair(old, new, rule_id, file, matched)
+
+    # 2. Decisions saved without a fingerprint: by rule and file.
+    by_rule_file: dict[tuple[str, str], list] = {}
+    for parts, d in moved:
+        if not _fingerprint(d):
+            by_rule_file.setdefault(parts[:2], []).append((parts[2], d))
+    for (rule_id, file), old in by_rule_file.items():
+        new = [(parts[2], f) for parts, f in undecided
+               if parts[:2] == (rule_id, file) and id(f) not in matched]
+        if new:  # none: the finding is gone (fixed) or in another batch
+            _pair(old, new, rule_id, file, matched)
+    return matched
+
+
 def apply_decision(decision: dict, finding: dict) -> str:
     """
     Apply a decision to a finding.

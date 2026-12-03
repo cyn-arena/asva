@@ -60,7 +60,7 @@ from datetime import datetime, timezone
 
 from memory.memory_context import build_memory_context, previous_errors
 from memory.memory_store import init_db, load_memory, make_fingerprint, save_fix
-from memory.decisions_loader import (load_decisions_file, make_finding_key, find_decision, apply_decision,
+from memory.decisions_loader import (load_decisions_file, make_finding_key, match_decisions, apply_decision,
                                      SKIP_DECISIONS)
 
 # One id per pipeline run (batch ids repeat across runs on the same commit).
@@ -802,12 +802,14 @@ def apply_reviewer_memory(entries: list[dict], decisions_data: dict) -> tuple[li
     findings were all excluded is dropped. The memory context keeps the findings sent to the
     LLM and the memory text, for retries and for saving the outcome after submission."""
     kept, memory_context = [], {}
+    # Matched over the whole batch at once, so a decision whose line moved can still find its finding.
+    decisions = match_decisions(decisions_data, [f for e in entries for f in e["findings"]])
     for e in entries:
         path = e["path"]
         actionable, hints = [], []
         for finding in e["findings"]:
             finding_key = make_finding_key(finding)
-            decision = find_decision(decisions_data, finding_key)
+            decision = decisions.get(id(finding))
             if not decision:
                 actionable.append(finding)
                 continue

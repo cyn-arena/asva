@@ -86,7 +86,8 @@ path in `location.observed_file`.
 "identifiers": {
   "cve": "CVE-2016-10531",
   "cwe": null,
-  "rule_id": "npm:marked:20150520"
+  "rule_id": "npm:marked:20150520",
+  "fingerprint": null
 }
 ```
 
@@ -95,6 +96,7 @@ path in `location.observed_file`.
 | `cve` | SCA, Container | CVE identifier, e.g. `"CVE-2022-23219"`. Parsed from the rule's `fullDescription.text`. `null` when no CVE is referenced. |
 | `cwe` | SAST | CWE identifier, e.g. `"CWE-94"`. From `rule.properties.cwe[0]`. `null` for SCA and Container. |
 | `rule_id` | All | Scanner's internal rule ID. Always present. Used as fallback dedup key when no CVE/CWE exists. |
+| `fingerprint` | SAST | Snyk's line-independent fingerprint, from the result's `fingerprints["1"]`. It stays the same when code above the finding moves and across scans, but repeated identical code shares one value. A reviewer's decision saved with it still finds the finding after a line move. `null` for SCA and Container, or when Snyk gives none. |
 
 ---
 

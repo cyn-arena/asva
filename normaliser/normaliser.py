@@ -616,6 +616,9 @@ def extract_finding(
             "cve":     cve_id,
             "cwe":     cwe,
             "rule_id": rule_id,
+            # SAST only: Snyk's fingerprint that leaves out the line, so a reviewer's decision
+            # still finds this finding after code above it moves (memory/decisions_loader.py).
+            "fingerprint": (result.get("fingerprints") or {}).get("1") if scan_source == "sast" else None,
         },
         # Human-readable
         "title":   title,

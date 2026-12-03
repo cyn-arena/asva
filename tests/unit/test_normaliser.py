@@ -5,6 +5,7 @@ docs/unified-findings-format.md.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -317,7 +318,7 @@ def test_full_pipeline_schema_and_content(sarif_sample_path):
     for finding in ranked_unified:
         assert REQUIRED_TOP_LEVEL_FIELDS <= finding.keys()
         assert "dedup_key" not in finding
-        assert set(finding["identifiers"].keys()) == {"cve", "cwe", "rule_id"}
+        assert set(finding["identifiers"].keys()) == {"cve", "cwe", "rule_id", "fingerprint"}
         assert set(finding["location"].keys()) == {
             "kind", "file", "line", "package", "display", "image_name", "image_tag"}
         assert set(finding["remediation"].keys()) == {"type", "fixable", "upgrade_to"}
@@ -374,6 +375,16 @@ def test_extract_code_flow_keeps_source_to_sink_order_across_files_and_dedupes()
 def test_extract_code_flow_empty_without_code_flows():
     assert extract_code_flow({}) == []
     assert extract_code_flow({"codeFlows": [{"threadFlows": [{"locations": [{}]}]}]}) == []
+
+
+def test_sast_findings_keep_snyks_line_independent_fingerprint(sarif_sample_path):
+    raw = json.loads(Path(sarif_sample_path["sast"]).read_text(encoding="utf-8"))
+    expected = {r["fingerprints"]["1"] for run in raw["runs"] for r in run["results"]}
+    sast = process_sarif_file(sarif_sample_path["sast"])
+    assert sast and {f["identifiers"]["fingerprint"] for f in sast} <= expected
+    assert all(f["identifiers"]["fingerprint"] for f in sast)
+    sca = process_sarif_file(sarif_sample_path["sca"])
+    assert all(f["identifiers"]["fingerprint"] is None for f in sca)
 
 
 def test_sast_findings_carry_code_flow_and_others_an_empty_list(sarif_sample_path):
